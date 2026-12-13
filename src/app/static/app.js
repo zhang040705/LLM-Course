@@ -1,5 +1,7 @@
 import { FilmCartridge3D } from "/static/film_cartridge_3d.js";
+import { MedicalParticleField } from "/static/particle_field.js";
 
+const bgFieldCanvas = document.getElementById("bgFieldCanvas");
 const heroTitleWrap = document.getElementById("heroTitleWrap");
 const composerDock = document.getElementById("composerDock");
 const messagesEl = document.getElementById("messages");
@@ -12,13 +14,18 @@ const versionBadge = document.getElementById("versionBadge");
 const fovText = document.getElementById("fovText");
 const disclaimerBar = document.getElementById("disclaimerBar");
 
+const cartridgeZone = document.getElementById("cartridgeZone");
 const hudState = document.getElementById("hudState");
+const stackToggleBtn = document.getElementById("stackToggleBtn");
 const filmPlaceholder = document.getElementById("filmPlaceholder");
 const filmTray = document.getElementById("filmTray");
 const filmLightbox = document.getElementById("filmLightbox");
-const laserOverlay = document.getElementById("laserOverlay");
+const cartridgeDock = document.getElementById("cartridgeDock");
+const cartridgeLipMask = document.getElementById("cartridgeLipMask");
+const linkOverlay = document.getElementById("linkOverlay");
 
 const cartridgeCanvas = document.getElementById("cartridgeCanvas");
+const particleField = new MedicalParticleField(bgFieldCanvas);
 const cartridge = new FilmCartridge3D(cartridgeCanvas);
 
 let chatHistory = [];
@@ -31,6 +38,20 @@ const turnResponses = {};
 let activeTurnId = null;
 let lockedAnchorEl = null;
 let hoveredAnchorEl = null;
+let isDeckExpanded = false;
+let ejectResetTimer = null;
+let linkTrackRaf = null;
+let linkBoostUntil = 0;
+
+// 复用轻量浮层节点，避免每帧重建 DOM
+const linkStartNode = document.createElement("div");
+linkStartNode.className = "link-node-start";
+const linkEndNode = document.createElement("div");
+linkEndNode.className = "link-node-end";
+const linkConfPill = document.createElement("div");
+linkConfPill.className = "link-conf-pill";
+linkOverlay.append(linkStartNode, linkEndNode, linkConfPill);
+linkOverlay.hidden = true;
 
 function escapeHtml(str) {
   return String(str || "")
@@ -38,6 +59,20 @@ function escapeHtml(str) {
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
+}
+
+function syncCartridgeSlotGeometry() {
+  if (!cartridgeZone) return;
+  const metrics = cartridge.getSlotMetrics();
+  const slotInset = Math.max(26, Math.min(metrics.canvasHeight - 44, metrics.slotTopPx));
+  const slotLeft = Math.max(8, metrics.slotLeftPx);
+  const slotWidth = Math.max(200, metrics.slotWidthPx);
+  const cardWidth = Math.max(260, Math.round(slotWidth * 0.96));
+
+  cartridgeZone.style.setProperty("--slot-inset", `${slotInset}px`);
+  cartridgeZone.style.setProperty("--slot-left", `${slotLeft}px`);
+  cartridgeZone.style.setProperty("--slot-width", `${slotWidth}px`);
+  cartridgeZone.style.setProperty("--slot-card-width", `${cardWidth}px`);
 }
 
 function runFlipTransition(mutateDomFn) {
@@ -53,7 +88,7 @@ function runFlipTransition(mutateDomFn) {
 
     const dx = f.left - l.left;
     const dy = f.top - l.top;
-    // 标题块保持等比例缩放，避免文字拉扁；输入栏保持水平位移动效
+    // 标题块保持等比例缩放，避免文字拉扁；输入栏保持平滑位移动效
     const scaleX = el === heroTitleWrap ? f.width / l.width : 1;
     const scaleY = el === heroTitleWrap ? f.width / l.width : 1;
 
@@ -84,8 +119,14 @@ function transitionToActive() {
     document.body.classList.remove("is-landing");
     document.body.classList.add("is-active");
   });
-  requestAnimationFrame(() => cartridge.resizeNow());
-  setTimeout(() => cartridge.resizeNow(), 360);
+  const resync = () => {
+    cartridge.resizeNow();
+    syncCartridgeSlotGeometry();
+  };
+  requestAnimationFrame(resync);
+  setTimeout(resync, 220);
+  setTimeout(resync, 460);
+  setTimeout(resync, 720);
 }
 
 function transitionToLanding() {
@@ -139,6 +180,17 @@ function formatReportBody(answerText, turnId, disclaimer) {
   return html;
 }
 
+function setDeckExpanded(expanded) {
+  isDeckExpanded = Boolean(expanded);
+  filmTray.classList.toggle("is-expanded", isDeckExpanded);
+  filmTray.classList.toggle("is-stacked", !isDeckExpanded);
+  stackToggleBtn.textContent = isDeckExpanded ? "堆叠视图" : "铺开视图";
+  if (lockedAnchorEl || hoveredAnchorEl) {
+    linkBoostUntil = performance.now() + 420;
+    startLinkTracking();
+  }
+}
+
 function selectFilmCard(citeIndex) {
   const cards = Array.from(filmTray.querySelectorAll(".film-card"));
   if (!cards.length) return;
@@ -152,22 +204,40 @@ function selectFilmCard(citeIndex) {
     }
   });
   filmTray.classList.toggle("has-active", found);
+  if (found && (lockedAnchorEl || hoveredAnchorEl)) {
+    linkBoostUntil = performance.now() + 420;
+    startLinkTracking();
+  }
 }
 
 function renderFilmTrayForTurn(turnId, targetCitationIndex = null) {
   const resp = turnResponses[turnId];
   if (!resp) return;
+
+  if (ejectResetTimer) {
+    clearTimeout(ejectResetTimer);
+    ejectResetTimer = null;
+  }
+
   activeTurnId = turnId;
   filmPlaceholder.style.display = "none";
   filmTray.innerHTML = "";
   filmTray.classList.remove("has-active");
+  cartridgeLipMask.classList.remove("is-ejecting", "is-refused");
+  syncCartridgeSlotGeometry();
+
+  const lbHeight = filmLightbox.clientHeight || 360;
 
   if (resp.refused) {
     cartridge.setState("refused");
+    cartridge.setFrameCount(0, true);
+    particleField.setMode("refused");
+    cartridgeLipMask.classList.add("is-refused");
     statusDot.classList.remove("is-scanning");
     statusDot.classList.add("is-refused");
     hudState.textContent = "EXPOSURE REJECTED";
     hudState.classList.add("is-refused");
+    stackToggleBtn.hidden = true;
 
     const maxScore = Number(resp.max_score ?? 0);
     const thPct = Math.min(95, Math.max(5, Math.round(minSimilarityScore * 100)));
@@ -176,6 +246,8 @@ function renderFilmTrayForTurn(turnId, targetCitationIndex = null) {
     const card = document.createElement("div");
     card.className = "film-card is-rejected";
     card.style.setProperty("--tilt", "-0.6deg");
+    card.style.setProperty("--stack-x", "0px");
+    card.style.setProperty("--eject-origin-y", "180px");
     card.innerHTML = `
       <div class="film-sprocket left"></div>
       <div class="film-sprocket right"></div>
@@ -204,25 +276,45 @@ function renderFilmTrayForTurn(turnId, targetCitationIndex = null) {
   const citations = resp.citations || [];
   if (citations.length === 0) {
     cartridge.setState("idle");
+    cartridge.setFrameCount(0, false);
+    particleField.setMode("idle");
     hudState.textContent = "0 FRAMES";
     hudState.classList.remove("is-refused");
+    stackToggleBtn.hidden = true;
     filmPlaceholder.style.display = "block";
     filmPlaceholder.textContent = "本次回答未附带可显影的参考胶片。";
     return;
   }
 
+  cartridge.setFrameCount(citations.length, false);
   cartridge.triggerEject(citations.length);
+  particleField.setMode("ejecting");
+  cartridgeLipMask.classList.add("is-ejecting");
+
+  const dockRect = cartridgeDock.getBoundingClientRect();
+  if (dockRect.width > 0) {
+    particleField.triggerRipple(dockRect.left + dockRect.width * 0.5, dockRect.top + 48, 0.92);
+  }
+
   statusDot.classList.remove("is-scanning", "is-refused");
   hudState.classList.remove("is-refused");
   hudState.textContent = `EJECTED · ${citations.length} FRAMES`;
 
-  const tilts = ["-1.1deg", "0.9deg", "-0.6deg", "1.1deg", "-0.8deg"];
+  stackToggleBtn.hidden = citations.length < 2;
+  setDeckExpanded(isDeckExpanded);
+
+  const tilts = ["-1.5deg", "1.3deg", "-1.0deg", "1.6deg", "-0.8deg"];
+  const stackOffsets = ["-5px", "6px", "-3px", "5px", "-4px"];
   citations.forEach((c, idx) => {
     const card = document.createElement("div");
     card.className = "film-card";
     card.dataset.sliceIndex = String(c.index);
     card.style.setProperty("--tilt", tilts[idx % tilts.length]);
-    card.style.setProperty("--eject-delay", `${idx * 140}ms`);
+    card.style.setProperty("--stack-x", stackOffsets[idx % stackOffsets.length]);
+    card.style.setProperty("--eject-delay", `${idx * 155}ms`);
+    const stepPerCard = isDeckExpanded ? 128 : 66;
+    const originY = Math.max(96, Math.min(lbHeight - 20, (citations.length - idx) * stepPerCard + 52));
+    card.style.setProperty("--eject-origin-y", `${originY}px`);
     card.innerHTML = `
       <div class="film-sprocket left"></div>
       <div class="film-sprocket right"></div>
@@ -244,66 +336,111 @@ function renderFilmTrayForTurn(turnId, targetCitationIndex = null) {
       } else {
         selectFilmCard(c.index);
       }
-      requestAnimationFrame(drawLaserOverlay);
+      if (lockedAnchorEl || hoveredAnchorEl) {
+        linkBoostUntil = performance.now() + 400;
+        startLinkTracking();
+      }
     });
     filmTray.appendChild(card);
   });
+
+  ejectResetTimer = setTimeout(() => {
+    cartridgeLipMask.classList.remove("is-ejecting");
+    if (cartridge.state === "ejecting") {
+      cartridge.setState("idle");
+      particleField.setMode("idle");
+    }
+    ejectResetTimer = null;
+  }, 950 + citations.length * 165);
 
   if (targetCitationIndex !== null) {
     selectFilmCard(targetCitationIndex);
   }
 }
 
-function clearLaserOverlay() {
-  laserOverlay.innerHTML = "";
+function clearLinkOverlay() {
+  linkOverlay.hidden = true;
+  particleField.setLinkTarget(null, null, false);
+  if (linkTrackRaf !== null) {
+    cancelAnimationFrame(linkTrackRaf);
+    linkTrackRaf = null;
+  }
 }
 
-function drawLaserOverlay() {
+function updateLinkOverlayAndParticles() {
   const anchor = lockedAnchorEl || hoveredAnchorEl;
-  if (!anchor || !document.body.contains(anchor)) {
-    clearLaserOverlay();
-    return;
+  if (!anchor || !document.body.contains(anchor) || window.innerWidth < 960) {
+    clearLinkOverlay();
+    return false;
   }
 
   const citeIndex = Number(anchor.dataset.cite);
   const turnId = anchor.dataset.turn;
   if (turnId !== activeTurnId) {
-    clearLaserOverlay();
-    return;
+    clearLinkOverlay();
+    return false;
   }
 
   const targetCard = filmTray.querySelector(`.film-card[data-slice-index="${citeIndex}"]`);
   if (!targetCard) {
-    clearLaserOverlay();
-    return;
+    clearLinkOverlay();
+    return false;
   }
 
   const aRect = anchor.getBoundingClientRect();
-  const cRect = targetCard.getBoundingClientRect();
-  const x1 = aRect.right + 4;
-  const y1 = aRect.top + aRect.height / 2;
-  const x2 = cRect.left + 2;
-  const y2 = cRect.top + Math.min(34, cRect.height / 2);
+  const mRect = messagesEl.getBoundingClientRect();
+  if (aRect.bottom < mRect.top - 4 || aRect.top > mRect.bottom + 4) {
+    linkOverlay.hidden = true;
+    particleField.setLinkTarget(null, null, false);
+    return true;
+  }
 
-  // 沿着两栏留白走廊折弯，不遮挡左栏文字
+  const cRect = targetCard.getBoundingClientRect();
   const lbRect = filmLightbox.getBoundingClientRect();
-  const gutterX = Math.max(x1 + 14, Math.min(x2 - 12, lbRect.left - 10));
-  const d = `M ${x1.toFixed(1)} ${y1.toFixed(1)} L ${gutterX.toFixed(1)} ${y1.toFixed(1)} L ${gutterX.toFixed(1)} ${y2.toFixed(1)} L ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+
+  const x1 = aRect.right + 4;
+  const y1 = aRect.top + aRect.height * 0.5;
+  const x2 = cRect.left + 2;
+  const rawY2 = cRect.top + Math.min(28, cRect.height * 0.35);
+  const y2 = Math.max(lbRect.top + 10, Math.min(lbRect.bottom - 14, rawY2));
+
+  const gutterX = Math.max(x1 + 24, Math.min(x2 - 20, lbRect.left - 12));
+  particleField.setLinkTarget({ x: x1, y: y1 }, { x: x2, y: y2 }, true, gutterX);
+
+  const dx = x2 - x1;
+  const span = Math.max(46, Math.abs(dx) * 0.46);
+  const c1x = dx > 40 ? Math.max(x1 + 44, Math.min(gutterX + 12, x1 + span)) : x1 + span;
+  const c2x = dx > 40 ? Math.min(x2 - 48, Math.max(gutterX - 12, x2 - span)) : x2 - span;
+  const midX = 0.125 * x1 + 0.375 * c1x + 0.375 * c2x + 0.125 * x2;
+  const midY = 0.5 * (y1 + y2);
 
   const resp = turnResponses[turnId];
   const citeObj = (resp?.citations || []).find((c) => c.index === citeIndex);
   const confText = citeObj ? `CONF ${Number(citeObj.score).toFixed(4)}` : `FRAME #${citeIndex}`;
-  const labelX = Math.max(x1 + 10, gutterX - 84);
-  const labelY = y2 - 10;
 
-  laserOverlay.innerHTML = `
-    <path d="${d}" fill="none" stroke="rgba(15, 118, 110, 0.72)" stroke-width="1.5" stroke-dasharray="4 3" />
-    <circle cx="${x1}" cy="${y1}" r="3" fill="#0f766e" />
-    <circle cx="${x2}" cy="${y2}" r="4.5" fill="none" stroke="#14b8a6" stroke-width="1.5" />
-    <circle cx="${x2}" cy="${y2}" r="2" fill="#0f766e" />
-    <rect x="${labelX - 5}" y="${labelY - 11}" width="84" height="16" rx="4" fill="rgba(255,255,255,0.92)" stroke="rgba(15,118,110,0.35)" stroke-width="0.8" />
-    <text x="${labelX}" y="${labelY}" fill="#0f766e" font-family="JetBrains Mono, monospace" font-size="10">${confText}</text>
-  `;
+  linkOverlay.hidden = false;
+  linkStartNode.style.left = `${x1.toFixed(1)}px`;
+  linkStartNode.style.top = `${y1.toFixed(1)}px`;
+  linkEndNode.style.left = `${x2.toFixed(1)}px`;
+  linkEndNode.style.top = `${y2.toFixed(1)}px`;
+  linkConfPill.style.left = `${midX.toFixed(1)}px`;
+  linkConfPill.style.top = `${(midY - 14).toFixed(1)}px`;
+  linkConfPill.textContent = confText;
+  return true;
+}
+
+function startLinkTracking() {
+  if (linkTrackRaf !== null) return;
+  const step = (now) => {
+    const active = updateLinkOverlayAndParticles();
+    if (!active) return;
+    if (now < linkBoostUntil || lockedAnchorEl || hoveredAnchorEl) {
+      linkTrackRaf = requestAnimationFrame(step);
+    } else {
+      linkTrackRaf = null;
+    }
+  };
+  linkTrackRaf = requestAnimationFrame(step);
 }
 
 function updateAnchorActiveClasses() {
@@ -322,24 +459,25 @@ function handleAnchorEnter(anchor) {
     selectFilmCard(citeIndex);
   }
   updateAnchorActiveClasses();
-  requestAnimationFrame(drawLaserOverlay);
-  setTimeout(drawLaserOverlay, 180);
+  linkBoostUntil = performance.now() + 450;
+  startLinkTracking();
 }
 
 function handleAnchorLeave() {
   hoveredAnchorEl = null;
   updateAnchorActiveClasses();
   if (lockedAnchorEl) {
-    drawLaserOverlay();
+    linkBoostUntil = performance.now() + 250;
+    startLinkTracking();
   } else {
-    clearLaserOverlay();
+    clearLinkOverlay();
   }
 }
 
 function handleAnchorClick(anchor) {
   if (lockedAnchorEl === anchor) {
     lockedAnchorEl = null;
-    clearLaserOverlay();
+    clearLinkOverlay();
   } else {
     lockedAnchorEl = anchor;
     handleAnchorEnter(anchor);
@@ -347,14 +485,22 @@ function handleAnchorClick(anchor) {
   updateAnchorActiveClasses();
 }
 
+stackToggleBtn.addEventListener("click", () => {
+  setDeckExpanded(!isDeckExpanded);
+});
+
 messagesEl.addEventListener("mouseover", (e) => {
   const anchor = e.target.closest(".cite-anchor");
-  if (anchor) handleAnchorEnter(anchor);
+  if (anchor && (!e.relatedTarget || !anchor.contains(e.relatedTarget))) {
+    handleAnchorEnter(anchor);
+  }
 });
 
 messagesEl.addEventListener("mouseout", (e) => {
   const anchor = e.target.closest(".cite-anchor");
-  if (anchor) handleAnchorLeave();
+  if (anchor && (!e.relatedTarget || !anchor.contains(e.relatedTarget))) {
+    handleAnchorLeave();
+  }
 });
 
 messagesEl.addEventListener("click", (e) => {
@@ -365,20 +511,23 @@ messagesEl.addEventListener("click", (e) => {
   } else if (lockedAnchorEl) {
     lockedAnchorEl = null;
     updateAnchorActiveClasses();
-    clearLaserOverlay();
+    clearLinkOverlay();
   }
 });
 
 messagesEl.addEventListener("scroll", () => {
-  if (lockedAnchorEl || hoveredAnchorEl) requestAnimationFrame(drawLaserOverlay);
+  if (lockedAnchorEl || hoveredAnchorEl) updateLinkOverlayAndParticles();
 });
 
 filmLightbox.addEventListener("scroll", () => {
-  if (lockedAnchorEl || hoveredAnchorEl) requestAnimationFrame(drawLaserOverlay);
+  if (lockedAnchorEl || hoveredAnchorEl) updateLinkOverlayAndParticles();
 });
 
 window.addEventListener("resize", () => {
-  if (lockedAnchorEl || hoveredAnchorEl) requestAnimationFrame(drawLaserOverlay);
+  particleField.resizeNow();
+  cartridge.resizeNow();
+  syncCartridgeSlotGeometry();
+  if (lockedAnchorEl || hoveredAnchorEl) updateLinkOverlayAndParticles();
 });
 
 document.querySelectorAll(".example-pill").forEach((btn) => {
@@ -394,9 +543,15 @@ async function sendQuery() {
 
   transitionToActive();
 
+  if (ejectResetTimer) {
+    clearTimeout(ejectResetTimer);
+    ejectResetTimer = null;
+  }
+
   lockedAnchorEl = null;
   hoveredAnchorEl = null;
-  clearLaserOverlay();
+  clearLinkOverlay();
+  cartridgeLipMask.classList.remove("is-ejecting", "is-refused");
 
   queryInput.value = "";
   sendBtn.disabled = true;
@@ -423,6 +578,7 @@ async function sendQuery() {
   messagesEl.scrollTop = messagesEl.scrollHeight;
 
   cartridge.setState("scanning");
+  particleField.setMode("scanning");
   statusDot.classList.remove("is-refused");
   statusDot.classList.add("is-scanning");
   hudState.classList.remove("is-refused");
@@ -483,12 +639,14 @@ async function sendQuery() {
         } else if (ev.type === "error") {
           reportBodyEl.textContent = `服务异常：${ev.message}`;
           cartridge.setState("refused");
+          particleField.setMode("refused");
         }
       }
     }
   } catch (err) {
     reportBodyEl.textContent = `请求失败：${err}`;
     cartridge.setState("refused");
+    particleField.setMode("refused");
     statusDot.classList.remove("is-scanning");
     statusDot.classList.add("is-refused");
   } finally {
@@ -506,17 +664,27 @@ queryInput.addEventListener("keydown", (e) => {
 });
 
 clearBtn.addEventListener("click", () => {
+  if (ejectResetTimer) {
+    clearTimeout(ejectResetTimer);
+    ejectResetTimer = null;
+  }
   chatHistory = [];
   turnCounter = 0;
   activeTurnId = null;
   lockedAnchorEl = null;
   hoveredAnchorEl = null;
-  clearLaserOverlay();
+  clearLinkOverlay();
   messagesEl.innerHTML = "";
   filmTray.innerHTML = "";
+  filmTray.classList.remove("has-active");
+  setDeckExpanded(false);
+  stackToggleBtn.hidden = true;
   filmPlaceholder.style.display = "block";
-  filmPlaceholder.textContent = "胶片暗盒待命中——提问后将从上方出片口吐出并显影循证胶片";
+  filmPlaceholder.textContent = "胶片暗盒待命中——提问后将从下方出片口吐出并显影循证胶片";
+  cartridgeLipMask.classList.remove("is-ejecting", "is-refused");
   cartridge.setState("idle");
+  cartridge.setFrameCount(0, false);
+  particleField.setMode("idle");
   statusDot.classList.remove("is-scanning", "is-refused");
   hudState.classList.remove("is-refused");
   hudState.textContent = "STANDING BY";
@@ -525,3 +693,4 @@ clearBtn.addEventListener("click", () => {
 });
 
 loadHealth();
+syncCartridgeSlotGeometry();

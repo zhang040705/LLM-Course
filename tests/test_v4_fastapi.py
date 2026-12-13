@@ -57,6 +57,7 @@ class TestFastAPIApp(unittest.TestCase):
 
         for asset in (
             "/static/styles.css",
+            "/static/particle_field.js",
             "/static/film_cartridge_3d.js",
             "/static/vendor/three.module.min.js",
             "/static/app.js",

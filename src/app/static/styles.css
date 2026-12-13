@@ -8,7 +8,7 @@
   --accent-teal-bright: #14b8a6;
   --accent-amber: #b45309;
   --accent-amber-bright: #d97706;
-  --film-base: rgba(13, 25, 34, 0.94);
+  --film-base: rgba(13, 25, 34, 0.95);
   --film-code: #f59e0b;
   --font-serif: "Songti SC", "STSong", "Noto Serif SC", Georgia, serif;
   --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -35,15 +35,32 @@ body {
 }
 
 /* ======================================================
+ * 全屏背景着色器层（MRI 断层等高线 + 双态光学显微粒子）
+ * ====================================================== */
+#bgFieldCanvas {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 0;
+}
+
+#bgFieldCanvas.webgl-fallback {
+  display: none;
+}
+
+/* ======================================================
  * 无框线主空间：提问前居中舒展 -> 提问后双区自然展开
  * ====================================================== */
 .workspace-grid {
   flex: 1;
   min-height: 0;
   position: relative;
+  z-index: 2;
   display: grid;
   grid-template-columns: 1fr;
-  padding: 20px 36px 8px;
+  padding: 20px 36px 6px;
   gap: 28px;
 }
 
@@ -122,7 +139,8 @@ body.is-landing .hero-brand {
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--ink-secondary);
-  background: rgba(255, 255, 255, 0.58);
+  background: rgba(255, 255, 255, 0.62);
+  backdrop-filter: blur(8px);
   padding: 5px 12px;
   border-radius: 999px;
   box-shadow: 0 4px 16px rgba(28, 25, 23, 0.05);
@@ -420,7 +438,7 @@ body.is-landing .examples-row {
   border-radius: 999px;
   padding: 5px 13px;
   font-size: 12px;
-  background: rgba(255, 255, 255, 0.62);
+  background: rgba(255, 255, 255, 0.65);
   color: var(--ink-secondary);
   cursor: pointer;
   box-shadow: 0 2px 8px rgba(28, 25, 23, 0.04);
@@ -434,12 +452,17 @@ body.is-landing .examples-row {
 }
 
 /* ======================================================
- * 右栏：Three.js 3D 拟物胶片暗盒 + 背光观片台（无框线）
+ * 右栏：上方观片堆叠区 + 右下方嵌入式 3D 出片口
  * ====================================================== */
 .cartridge-zone {
   display: flex;
   flex-direction: column;
   min-height: 0;
+  position: relative;
+  --slot-inset: 52px;
+  --slot-left: 44px;
+  --slot-width: 340px;
+  --slot-card-width: 340px;
   transition: opacity 0.55s ease, transform 0.65s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -448,7 +471,7 @@ body.is-landing .cartridge-zone {
   right: 36px;
   top: 20px;
   width: 36vw;
-  height: calc(100vh - 60px);
+  height: calc(100vh - 54px);
   opacity: 0;
   pointer-events: none;
   transform: translateX(42px);
@@ -460,33 +483,20 @@ body.is-active .cartridge-zone {
   transform: translateX(0);
 }
 
-.cartridge-mount {
-  position: relative;
-  height: 190px;
-  flex-shrink: 0;
+.film-stage-header {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  justify-content: flex-end;
-  z-index: 3;
-}
-
-#cartridgeCanvas {
-  width: 100%;
-  height: 170px;
-  display: block;
-}
-
-#cartridgeCanvas.webgl-fallback {
-  background: radial-gradient(circle at 50% 50%, rgba(15, 118, 110, 0.14), transparent 70%);
-  border-radius: 16px;
-}
-
-.cartridge-status-row {
-  width: 100%;
-  padding: 0 12px 4px;
-  display: flex;
   justify-content: space-between;
+  gap: 10px;
+  padding: 2px 6px 8px;
+  flex-shrink: 0;
+  z-index: 5;
+}
+
+.stage-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   font-family: var(--font-mono);
   font-size: 10.5px;
   letter-spacing: 0.08em;
@@ -502,71 +512,223 @@ body.is-active .cartridge-zone {
   color: var(--accent-amber-bright);
 }
 
-/* 柔和背光观片区：模拟胶片暗盒正下方的接片灯箱，无边框 */
+.stack-toggle-btn {
+  border: 1px solid rgba(15, 118, 110, 0.24);
+  background: rgba(255, 255, 255, 0.72);
+  backdrop-filter: blur(8px);
+  color: var(--accent-teal);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 4px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(28, 25, 23, 0.05);
+  transition: background 0.18s, color 0.18s, border-color 0.18s, transform 0.15s;
+}
+
+.stack-toggle-btn:hover {
+  background: var(--accent-teal);
+  color: #ffffff;
+  border-color: var(--accent-teal);
+  transform: translateY(-1px);
+}
+
+.stack-toggle-btn[hidden] {
+  display: none;
+}
+
+/* 观片堆叠台：底缘通过 --slot-inset 精准贴合下方 3D 出片口狭缝裁切线 */
 .film-lightbox {
   position: relative;
   flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
   overflow-y: auto;
-  padding: 10px 18px 24px;
-  margin-top: -6px;
-  background: radial-gradient(ellipse at 50% 18%, rgba(255, 255, 255, 0.85) 0%, rgba(255, 255, 255, 0) 76%);
+  overflow-x: hidden;
+  z-index: 4;
+  margin-bottom: calc(-1 * var(--slot-inset, 58px));
+  padding: 10px 10px calc(var(--slot-inset, 58px) + 2px);
+  background: radial-gradient(ellipse 66% 56% at 50% 48%, rgba(255, 255, 255, 0.56) 0%, rgba(255, 255, 255, 0) 72%);
 }
 
 .film-placeholder {
   text-align: center;
-  margin-top: 38px;
+  margin: auto;
+  padding: 24px 18px;
   font-size: 12.5px;
   color: var(--ink-muted);
-  line-height: 1.7;
+  line-height: 1.75;
 }
 
-.film-tray {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  align-items: center;
+/* 右下方嵌入式 3D 出片口容器 */
+.cartridge-dock {
+  position: relative;
+  height: 176px;
+  flex-shrink: 0;
+  z-index: 2;
+  margin-bottom: -6px;
+  pointer-events: none;
+}
+
+#cartridgeCanvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+#cartridgeCanvas.webgl-fallback {
+  background: linear-gradient(180deg, rgba(227, 223, 214, 0.72), rgba(206, 200, 189, 0.92));
+  border-radius: 18px 18px 0 0;
+}
+
+/* 狭缝前唇物理压条遮罩与内腔吐片扫描光 */
+.cartridge-lip-mask {
+  position: absolute;
+  left: var(--slot-left, 44px);
+  width: var(--slot-width, 340px);
+  top: calc(var(--slot-inset, 52px) - 2px);
+  height: 18px;
+  z-index: 6;
+  pointer-events: none;
+  border-radius: 4px;
+  background: linear-gradient(
+    to bottom,
+    rgba(6, 10, 14, 0.0) 0%,
+    rgba(6, 10, 14, 0.34) 24%,
+    rgba(214, 209, 199, 0.0) 100%
+  );
+  transition: box-shadow 0.25s ease, opacity 0.25s ease;
+}
+
+.cartridge-lip-mask::before {
+  content: "";
+  position: absolute;
+  left: 6%;
+  right: 6%;
+  top: 2px;
+  height: 2px;
+  border-radius: 999px;
+  opacity: 0;
+  background: linear-gradient(90deg, transparent, rgba(45, 212, 191, 0.92), transparent);
+  box-shadow: 0 0 14px rgba(20, 184, 166, 0.85);
+  transition: opacity 0.28s ease;
+}
+
+.cartridge-lip-mask.is-ejecting::before {
+  opacity: 1;
+}
+
+.cartridge-lip-mask.is-refused::before {
+  opacity: 0.9;
+  background: linear-gradient(90deg, transparent, rgba(251, 191, 36, 0.92), transparent);
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.8);
 }
 
 /* ======================================================
- * 70mm 拟物医疗胶片卡片（双侧透光齿孔 + 吐片显影动效）
+ * 70mm 拟物胶片叠放与展开视图
  * ====================================================== */
+.film-tray {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  margin-top: auto;
+  padding: 12px 4px 2px;
+}
+
+.film-tray.is-expanded {
+  gap: 14px;
+}
+
 .film-card {
   position: relative;
-  width: 100%;
-  max-width: 440px;
-  padding: 14px 30px;
+  width: min(100%, var(--slot-card-width, 360px));
+  padding: 12px 28px;
   border-radius: 6px;
   background: var(--film-base);
   color: #e2e8f0;
-  box-shadow: 0 14px 30px rgba(15, 23, 42, 0.22), inset 0 0 28px rgba(20, 184, 166, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-top-color: rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 12px 26px rgba(15, 23, 42, 0.24),
+    inset 0 0 26px rgba(20, 184, 166, 0.08);
   cursor: pointer;
   overflow: hidden;
-  transform: rotate(var(--tilt, 0deg));
-  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1),
+  transform: translate3d(var(--stack-x, 0px), 0, 0) rotate(var(--tilt, 0deg));
+  transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+              margin 0.34s cubic-bezier(0.22, 1, 0.36, 1),
               box-shadow 0.28s ease,
               opacity 0.25s ease;
-  animation: film-eject-develop 0.85s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: film-eject-up 0.88s cubic-bezier(0.22, 1, 0.36, 1) backwards;
   animation-delay: var(--eject-delay, 0ms);
 }
 
-/* 模拟胶片从 3D 出片口吐出并在灯箱下逐步显影 */
-@keyframes film-eject-develop {
+/* 自下而上从 3D 出片狭缝顶出并显影定影 */
+@keyframes film-eject-up {
   0% {
-    opacity: 0;
-    transform: translateY(-110px) scaleY(0.82) rotate(0deg);
-    filter: brightness(1.85) contrast(0.5) blur(3px);
+    opacity: 0.25;
+    transform: translate3d(0, var(--eject-origin-y, 280px), 0) scale(0.95, 0.86) rotate(0deg);
+    filter: brightness(1.78) contrast(0.55) blur(2.5px);
   }
-  42% {
-    opacity: 0.92;
-    transform: translateY(8px) scaleY(1.01) rotate(0deg);
-    filter: brightness(1.3) contrast(0.78) blur(1px);
+  38% {
+    opacity: 0.96;
+    transform: translate3d(0, -10px, 0) scale(1.01, 1.01) rotate(0deg);
+    filter: brightness(1.22) contrast(0.84) blur(0.6px);
   }
   100% {
     opacity: 1;
-    transform: translateY(0) scaleY(1) rotate(var(--tilt, 0deg));
+    transform: translate3d(var(--stack-x, 0px), 0, 0) scale(1) rotate(var(--tilt, 0deg));
     filter: brightness(1) contrast(1) blur(0);
   }
+}
+
+/* 堆叠态：拟物负间距叠放，每张露出顶部编号条与首行摘要 */
+.film-tray.is-stacked .film-card + .film-card {
+  margin-top: -54px;
+}
+
+.film-tray.is-stacked .film-card {
+  box-shadow:
+    0 -4px 14px rgba(15, 23, 42, 0.16),
+    0 14px 28px rgba(15, 23, 42, 0.28),
+    inset 0 0 26px rgba(20, 184, 166, 0.08);
+}
+
+/* 堆叠态悬停抽片微抬 */
+.film-tray.is-stacked .film-card:hover:not(.is-active) {
+  transform: translate3d(0, -14px, 0) rotate(0deg) scale(1.018);
+  z-index: 12;
+  box-shadow:
+    0 18px 36px rgba(15, 118, 110, 0.24),
+    0 0 0 1px rgba(45, 212, 191, 0.52);
+}
+
+.film-tray.is-stacked .film-card:hover:not(.is-active) + .film-card {
+  margin-top: -32px;
+}
+
+/* 堆叠态激活卡片：完全抽出、摆正置顶并让出下方空间 */
+.film-tray.is-stacked .film-card.is-active {
+  margin-top: 6px;
+  margin-bottom: 10px;
+}
+
+.film-tray.is-stacked .film-card.is-active + .film-card {
+  margin-top: 8px;
+}
+
+/* 铺开态：减轻倾角，清晰平铺所有胶片 */
+.film-tray.is-expanded .film-card {
+  transform: translate3d(0, 0, 0) rotate(calc(var(--tilt, 0deg) * 0.22));
+}
+
+.film-tray.is-expanded .film-card:hover:not(.is-active) {
+  transform: translate3d(0, -2px, 0) rotate(0deg) scale(1.012);
+  box-shadow:
+    0 16px 34px rgba(15, 118, 110, 0.22),
+    0 0 0 1px rgba(45, 212, 191, 0.5);
 }
 
 /* 胶片内层核磁断层背光透视纹理 */
@@ -580,12 +742,12 @@ body.is-active .cartridge-zone {
   pointer-events: none;
 }
 
-/* 双侧 70mm 真实透光齿孔（使用暖白透孔模拟观片台底光穿透） */
+/* 双侧 70mm 真实透光齿孔 */
 .film-sprocket {
   position: absolute;
   top: 10px;
   bottom: 10px;
-  width: 10px;
+  width: 9px;
   background-image: repeating-linear-gradient(
     to bottom,
     rgba(246, 244, 239, 0.86) 0px,
@@ -599,22 +761,23 @@ body.is-active .cartridge-zone {
 }
 
 .film-sprocket.left {
-  left: 9px;
+  left: 8px;
 }
 
 .film-sprocket.right {
-  right: 9px;
+  right: 8px;
 }
 
-.film-card:hover,
 .film-card.is-active {
-  transform: rotate(0deg) scale(1.025);
-  box-shadow: 0 18px 40px rgba(15, 118, 110, 0.28), 0 0 0 1.5px rgba(45, 212, 191, 0.72);
-  z-index: 4;
+  transform: translate3d(0, -4px, 0) rotate(0deg) scale(1.022);
+  box-shadow:
+    0 20px 42px rgba(15, 118, 110, 0.30),
+    0 0 0 1.5px rgba(45, 212, 191, 0.78);
+  z-index: 20;
 }
 
 .film-tray.has-active .film-card:not(.is-active) {
-  opacity: 0.65;
+  opacity: 0.68;
 }
 
 .film-edge-top,
@@ -624,29 +787,42 @@ body.is-active .cartridge-zone {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 10px;
   font-family: var(--font-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.07em;
+  font-size: 10px;
+  letter-spacing: 0.05em;
   color: var(--film-code);
+  white-space: nowrap;
+}
+
+.film-edge-top > span:first-child,
+.film-edge-bottom > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .film-edge-top {
-  margin-bottom: 8px;
+  margin-bottom: 7px;
 }
 
 .film-conf-badge {
   color: #5eead4;
+  flex-shrink: 0;
 }
 
 .film-body {
   position: relative;
   z-index: 1;
   font-size: 12.5px;
-  line-height: 1.62;
+  line-height: 1.6;
   color: #cbd5e1;
-  max-height: 62px;
+  max-height: 44px;
   overflow: hidden;
-  transition: max-height 0.3s ease;
+  transition: max-height 0.32s ease;
+}
+
+.film-tray.is-expanded .film-body {
+  max-height: 66px;
 }
 
 .film-card.is-active .film-body {
@@ -728,10 +904,12 @@ body.is-active .cartridge-zone {
 }
 
 /* ======================================================
- * 底部无框极淡医疗安全免责声明 & 全局光学引线
+ * 底部无框极淡医疗安全免责声明 & 轻量粒子连线靶标浮层
  * ====================================================== */
 .disclaimer-foot {
-  padding: 6px 36px 10px;
+  position: relative;
+  z-index: 2;
+  padding: 6px 36px 9px;
   text-align: center;
   font-size: 11.5px;
   color: var(--ink-secondary);
@@ -739,7 +917,7 @@ body.is-active .cartridge-zone {
   flex-shrink: 0;
 }
 
-#laserOverlay {
+#linkOverlay {
   position: fixed;
   inset: 0;
   width: 100vw;
@@ -748,15 +926,66 @@ body.is-active .cartridge-zone {
   z-index: 40;
 }
 
+.link-node-start,
+.link-node-end {
+  position: fixed;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.link-node-start {
+  width: 8px;
+  height: 8px;
+  background: var(--accent-teal);
+  box-shadow: 0 0 0 3px rgba(20, 184, 166, 0.24), 0 0 10px rgba(15, 118, 110, 0.45);
+}
+
+.link-node-end {
+  width: 11px;
+  height: 11px;
+  border: 1.5px solid var(--accent-teal-bright);
+  background: rgba(15, 118, 110, 0.35);
+  box-shadow: 0 0 12px rgba(20, 184, 166, 0.52);
+}
+
+.link-node-end::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  background: var(--accent-teal-bright);
+}
+
+.link-conf-pill {
+  position: fixed;
+  transform: translate(-50%, -50%);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(8px);
+  border: 1px solid rgba(15, 118, 110, 0.32);
+  color: var(--accent-teal);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08);
+  white-space: nowrap;
+}
+
 @media (max-width: 960px) {
   html, body {
     overflow: auto;
   }
   body.is-active .workspace-grid {
     grid-template-columns: 1fr;
-    padding: 16px;
+    padding: 16px 16px 8px;
   }
-  .cartridge-mount {
-    height: 170px;
+  .cartridge-dock {
+    height: 132px;
+  }
+  .film-tray.is-stacked .film-card + .film-card {
+    margin-top: -42px;
   }
 }
