@@ -73,7 +73,7 @@ pytest -q
 
 ## 4. 全流程运行方式（随任务推进持续更新）
 
-> 当前已完成 **V2 Retrieval（`T01`–`T12`）** 与 **V4 `T15`（FastAPI 服务端与简洁前端）**（V3 本地微调待后续算力阶段推进）：
+> 当前已完成 **V0–V3（`T01`–`T14`）** 与 **V4 `T15`（FastAPI 服务端与交互前端）**：
 
 1. **数据处理与建库**（`T02`–`T03` / `T12`，已就绪）：
    ```bash
@@ -97,12 +97,20 @@ pytest -q
    ```bash
    python scripts/test_long_context.py --mode both
    ```
-6. **LoRA 微调**（`T14`）：`python scripts/train_lora.py`
+6. **本地 Qwen3-4B (MLX) 接入与 LoRA 微调**（`T13`–`T14`，已就绪）：
+   ```bash
+   python scripts/prepare_sft_data.py --total-samples 800
+   python scripts/train_lora.py
+   python scripts/serve_local_llm.py --adapter-path checkpoints/lora_qwen3_4b
+   python scripts/eval_rag.py --config configs/config_local_qwen3.yaml --version v3-lora --in-domain-limit 30 --ood-limit 20 --output results/v3_lora.json
+   ```
 
 ### 4.1 阶段实验指标对比（30 条领域内 + 20 条 OOD）
 
-| 版本 | 字符 F1 (`accuracy_char_f1`) | 引用 F1 (`citation_f1`) | OOD 拒答率 | OOD 前置拦截率 | 幻觉率 | 平均延迟 |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| `v0-baseline` | `0.1902` | `0.9633` | `100.0%` | `—` | `0.0%` | `1569.38 ms` |
-| `v1-core` | `0.2199` | `0.9367` | `100.0%` | `75.0%` | `0.0%` | `1342.16 ms` |
-| `v2-retrieval` | `0.2228` | `0.9689` | `100.0%` | `95.0%` | `0.0%` | `1493.53 ms` |
+| 版本 | 模型后端 | 字符 F1 (`accuracy_char_f1`) | 引用 F1 (`citation_f1`) | OOD 拒答率 | OOD 前置拦截率 | 幻觉率 | 平均延迟 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `v0-baseline` | DeepSeek-Chat | `0.1902` | `0.9633` | `100.0%` | `—` | `0.0%` | `1569.38 ms` |
+| `v1-core` | DeepSeek-Chat | `0.2199` | `0.9367` | `100.0%` | `75.0%` | `0.0%` | `1342.16 ms` |
+| `v2-retrieval` | DeepSeek-Chat | `0.2228` | `0.9689` | `100.0%` | `95.0%` | `0.0%` | `1493.53 ms` |
+| `v3-qwen3-base` | Qwen3-4B-4bit (MLX) | `0.2153` | `0.9356` | `100.0%` | `95.0%` | `0.0%` | `6058.51 ms` |
+| `v3-lora` | Qwen3-4B-4bit + LoRA | `0.2118` | `0.9289` | `100.0%` | `95.0%` | `0.0%` | `5604.49 ms` |

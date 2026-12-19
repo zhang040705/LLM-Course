@@ -8,7 +8,9 @@
 ### `LLMClient.from_config(config: dict) -> LLMClient`
 读取 `config["llm"]` 与环境变量构建客户端：
 - `provider == "deepseek"`：读取 `DEEPSEEK_API_KEY` 与 `DEEPSEEK_BASE_URL`（默认 `https://api.deepseek.com`）。
-- `provider == "local"`：读取 `LOCAL_LLM_API_KEY`（默认 `EMPTY`）与 `LOCAL_LLM_BASE_URL`（默认 `http://localhost:8000/v1`）。
+- `provider == "local"`：读取 `LOCAL_LLM_API_KEY`（默认 `EMPTY`）与 `LOCAL_LLM_BASE_URL`（默认 `http://localhost:8000/v1`，本地 MLX 配置 `configs/config_local_qwen3.yaml` 中显式指定 `http://127.0.0.1:8001/v1` 以避开 FastAPI 8000 端口）。
+- 可选字段 `enable_thinking`（`bool | None`）：显式设置时通过 `extra_body={"chat_template_kwargs": {"enable_thinking": ...}}` 透传给本地 OpenAI 兼容服务端（如 `mlx_lm.server` / vLLM）；未设置时不附带 `extra_body`。
+- 可选字段 `strip_thinking`（默认 `True`）：在 `chat` 与 `stream_chat` 返回阶段自动剥离残余的 `<think>...</think>` 思考标签，防止破坏 `[REFUSE]` 前缀判定与引用提取。
 
 ### `LLMClient.chat(messages, temperature=None, max_tokens=None) -> LLMResponse`
 - **输入**：标准 OpenAI `messages` 列表（`[{"role": "...", "content": "..."}]`）。
