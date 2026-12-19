@@ -85,7 +85,10 @@ def main() -> None:
     llm_cfg = cfg.get("llm", {})
     ft_cfg = cfg.get("finetune", {})
 
-    model = args.model or llm_cfg.get("model") or ft_cfg.get("base_model")
+    llm_model = llm_cfg.get("model")
+    if llm_model == "default_model":
+        llm_model = None
+    model = args.model or ft_cfg.get("base_model") or llm_model
     if not model:
         raise ValueError("未在配置或参数中找到模型名称/路径。")
 

@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import random
 import re
@@ -394,6 +395,195 @@ def build_sft_dataset(
     return train_samples, valid_samples, stats
 
 
+def _score_citation_coverage(answer: str, chunks: Sequence[RetrievedChunk]) -> float:
+    """估算单条回答对高分参考资料（score>=0.45）的引用 F1，用于蒸馏样本质检。"""
+    check = verify_and_extract_citations(answer, list(chunks))
+    if not check.citations or check.invalid_indices:
+        return 0.0
+    ans_chars = set(re.sub(r"\[\d+\]|\s+", "", check.cleaned_answer))
+    supported = 0
+    for c in check.citations:
+        chunk_chars = set(re.sub(r"\s+", "", c.text))
+        if len(ans_chars & chunk_chars) >= 8:
+            supported += 1
+    precision = supported / len(check.citations)
+    relevant = [c for c in chunks if c.score >= 0.45]
+    denom = max(1, min(len(relevant), 3))
+    recall = min(1.0, len(check.citations) / denom)
+    return (2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
+
+
+def build_distilled_sft_dataset(
+    kb_records: Sequence[Dict[str, Any]],
+    eval_in_domain: Sequence[Dict[str, Any]],
+    eval_ood: Sequence[Dict[str, Any]],
+    retriever: Any,
+    teacher_client: Any,
+    total_samples: int = 300,
+    valid_ratio: float = 0.1,
+    seed: int = 42,
+    min_citation_f1: float = 0.85,
+    max_workers: int = 6,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any]]:
+    """使用真实 V2 混合检索 + DeepSeek 教师蒸馏构造高质量多证据 SFT 数据集。"""
+    rng = random.Random(seed)
+    safe_kb = filter_leakage_free_kb(kb_records, eval_in_domain, eval_ood)
+    if len(safe_kb) < 20:
+        raise ValueError(f"过滤后可用知识库样本过少（{len(safe_kb)} 条）。")
+
+    pool = list(safe_kb)
+    rng.shuffle(pool)
+
+    # 仅保留少量纯域外拒答（5%），不引入医疗证据错配拒答以免小模型学到“无原题即拒答”的捷径
+    n_pos = int(total_samples * 0.85)
+    n_refusal = int(total_samples * 0.05)
+    n_multiturn = max(0, total_samples - n_pos - n_refusal)
+    n_refusal_ood = n_refusal
+    n_refusal_mismatch = 0
+
+    # 预先用真实 V2 检索器召回候选问题对应的 Top-5 证据（检索器在主线程顺序调用更稳）
+    candidate_limit = min(len(pool), int(n_pos * 1.45) + 20)
+    retrieved_jobs: List[Tuple[Dict[str, Any], List[RetrievedChunk], str]] = []
+    for rec in pool[:candidate_limit]:
+        q = str(rec["question"]).strip()
+        raw_chunks = retriever.search(q, top_k=5)
+        if not raw_chunks or raw_chunks[0].score < 0.35:
+            continue
+        filtered = [c for c in raw_chunks if c.score >= 0.15] or [raw_chunks[0]]
+        context_str = format_context_blocks(filtered)
+        retrieved_jobs.append((rec, filtered, context_str))
+        if len(retrieved_jobs) >= int(n_pos * 1.3):
+            break
+
+    print(f"[Distill] 已完成 {len(retrieved_jobs)} 条真实 V2 检索，开始并发调用教师模型蒸馏（目标 {n_pos} 条）...")
+
+    def _distill_one(job: Tuple[Dict[str, Any], List[RetrievedChunk], str]) -> Optional[Dict[str, Any]]:
+        rec, chunks, context_str = job
+        q = str(rec["question"]).strip()
+        sys_prompt = SYSTEM_PROMPT_TEMPLATE.format(context=context_str)
+        # 引导教师模型综合多条高分证据且保持精炼科普风格
+        teacher_messages = [
+            {
+                "role": "system",
+                "content": sys_prompt
+                + "\n5. 当有多条高相关【参考医疗资料】时，请综合提炼关键诊疗与护理要点，用精炼通顺的 100-260 字中文直接作答，避免冗长分点模板，并在对应结论后规范标注 `[1]`、`[2]` 等引用编号。",
+            },
+            {"role": "user", "content": q},
+        ]
+        try:
+            resp = teacher_client.chat(teacher_messages, temperature=0.2, max_tokens=512)
+        except Exception:
+            return None
+        ans = resp.content.strip()
+        if not ans or ans.startswith("[REFUSE]"):
+            return None
+        if len(ans) < 30 or len(ans) > 480:
+            return None
+        cite_f1 = _score_citation_coverage(ans, chunks)
+        if cite_f1 < min_citation_f1:
+            return None
+        check = verify_and_extract_citations(ans, chunks)
+        if not check.citations or check.invalid_indices:
+            return None
+        # 训练时写入标准线上 SYSTEM_PROMPT_TEMPLATE，保证与推理完全一致
+        return {
+            "messages": [
+                {"role": "system", "content": sys_prompt},
+                {"role": "user", "content": q},
+                {"role": "assistant", "content": check.cleaned_answer},
+            ],
+            "meta": {
+                "category": "distill_in_domain_rag",
+                "doc_id": rec.get("doc_id"),
+                "citation_f1": round(cite_f1, 4),
+                "citation_count": len(check.citations),
+            },
+        }
+
+    pos_samples: List[Dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = [executor.submit(_distill_one, job) for job in retrieved_jobs]
+        for fut in as_completed(futures):
+            sample = fut.result()
+            if sample is not None:
+                pos_samples.append(sample)
+                if len(pos_samples) >= n_pos:
+                    break
+
+    counts = {
+        "distill_in_domain_rag": len(pos_samples),
+        "refusal_ood": 0,
+        "refusal_mismatch": 0,
+        "multiturn_rag": 0,
+    }
+    all_samples: List[Dict[str, Any]] = list(pos_samples)
+
+    def _sample_distractors(exclude_idx: int, k: int = 4) -> List[Dict[str, Any]]:
+        picks: List[Dict[str, Any]] = []
+        pool_len = len(pool)
+        attempts = 0
+        while len(picks) < k and attempts < k * 5:
+            attempts += 1
+            j = rng.randrange(pool_len)
+            if j != exclude_idx:
+                picks.append(pool[j])
+        return picks
+
+    # 拒答样本（域外 + 医疗证据错配）
+    eval_ood_norm = {_norm_text(str(x.get("question", ""))) for x in eval_ood}
+    safe_ood_questions = [q for q in TRAIN_OOD_QUESTIONS if _norm_text(q) not in eval_ood_norm]
+    for i in range(n_refusal_ood):
+        q = safe_ood_questions[i % len(safe_ood_questions)]
+        if i >= len(safe_ood_questions):
+            q = f"请问一下，{q}"
+        all_samples.append(build_refusal_sample(q, _sample_distractors(-1), "refusal_ood", rng))
+        counts["refusal_ood"] += 1
+
+    cursor = candidate_limit % len(pool)
+    for _ in range(n_refusal_mismatch):
+        idx = cursor % len(pool)
+        rec = pool[idx]
+        cursor += 1
+        all_samples.append(
+            build_refusal_sample(str(rec["question"]), _sample_distractors(idx), "refusal_mismatch", rng)
+        )
+        counts["refusal_mismatch"] += 1
+
+    # 多轮追问样本
+    mt_attempts = 0
+    while counts["multiturn_rag"] < n_multiturn and mt_attempts < len(pool):
+        idx = cursor % len(pool)
+        rec = pool[idx]
+        cursor += 1
+        mt_attempts += 1
+        sample = build_multiturn_sample(rec, _sample_distractors(idx), rng)
+        if sample:
+            all_samples.append(sample)
+            counts["multiturn_rag"] += 1
+
+    rng.shuffle(all_samples)
+    valid_size = max(1, int(len(all_samples) * valid_ratio))
+    valid_samples = all_samples[:valid_size]
+    train_samples = all_samples[valid_size:]
+
+    avg_cites = (
+        sum(s["meta"]["citation_count"] for s in pos_samples) / max(1, len(pos_samples))
+    )
+    stats = {
+        "mode": "distill",
+        "seed": seed,
+        "safe_kb_pool_size": len(safe_kb),
+        "total_samples": len(all_samples),
+        "train_samples": len(train_samples),
+        "valid_samples": len(valid_samples),
+        "category_counts": counts,
+        "avg_distill_citations": round(avg_cites, 2),
+        "min_citation_f1": min_citation_f1,
+        "leakage_verified": True,
+    }
+    return train_samples, valid_samples, stats
+
+
 def write_mlx_jsonl(samples: Iterable[Dict[str, Any]], path: Path) -> None:
     """以 mlx_lm.lora 要求的 chat messages JSONL 格式落盘。"""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -411,9 +601,18 @@ def main() -> None:
         default=str(DEFAULT_LOCAL_CONFIG),
         help="配置文件路径（默认 configs/config_local_qwen3.yaml）",
     )
+    parser.add_argument(
+        "--mode",
+        type=str,
+        choices=("template", "distill"),
+        default="template",
+        help="生成模式：template（离线模板）或 distill（真实 V2 混合检索 + DeepSeek 教师蒸馏）",
+    )
     parser.add_argument("--total-samples", type=int, default=800, help="生成 SFT 总样本数（默认 800）")
     parser.add_argument("--valid-ratio", type=float, default=0.1, help="验证集比例（默认 0.1）")
     parser.add_argument("--seed", type=int, default=42, help="随机种子")
+    parser.add_argument("--min-citation-f1", type=float, default=0.85, help="distill 模式下最低引用 F1 阈值")
+    parser.add_argument("--workers", type=int, default=6, help="distill 模式并发请求数")
     parser.add_argument("--output-dir", type=str, default=None, help="输出目录（默认读 finetune.sft_data_dir）")
     args = parser.parse_args()
 
@@ -434,14 +633,34 @@ def main() -> None:
     eval_in = read_jsonl(eval_in_path) if eval_in_path.exists() else []
     eval_ood = read_jsonl(eval_ood_path) if eval_ood_path.exists() else []
 
-    train_samples, valid_samples, stats = build_sft_dataset(
-        kb_records=kb_records,
-        eval_in_domain=eval_in,
-        eval_ood=eval_ood,
-        total_samples=args.total_samples,
-        valid_ratio=args.valid_ratio,
-        seed=args.seed,
-    )
+    if args.mode == "distill":
+        from src.llm.client import LLMClient
+        from src.retrieval import create_retriever
+
+        default_cfg = load_config()
+        retriever = create_retriever(default_cfg)
+        teacher_client = LLMClient.from_config(default_cfg)
+        train_samples, valid_samples, stats = build_distilled_sft_dataset(
+            kb_records=kb_records,
+            eval_in_domain=eval_in,
+            eval_ood=eval_ood,
+            retriever=retriever,
+            teacher_client=teacher_client,
+            total_samples=args.total_samples,
+            valid_ratio=args.valid_ratio,
+            seed=args.seed,
+            min_citation_f1=args.min_citation_f1,
+            max_workers=args.workers,
+        )
+    else:
+        train_samples, valid_samples, stats = build_sft_dataset(
+            kb_records=kb_records,
+            eval_in_domain=eval_in,
+            eval_ood=eval_ood,
+            total_samples=args.total_samples,
+            valid_ratio=args.valid_ratio,
+            seed=args.seed,
+        )
 
     write_mlx_jsonl(train_samples, out_dir / "train.jsonl")
     write_mlx_jsonl(valid_samples, out_dir / "valid.jsonl")

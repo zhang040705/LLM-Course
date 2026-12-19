@@ -99,10 +99,10 @@ pytest -q
    ```
 6. **本地 Qwen3-4B (MLX) 接入与 LoRA 微调**（`T13`–`T14`，已就绪）：
    ```bash
-   python scripts/prepare_sft_data.py --total-samples 800
+   python scripts/prepare_sft_data.py --mode distill --total-samples 300 --output-dir data/processed/sft_distill_clean
    python scripts/train_lora.py
-   python scripts/serve_local_llm.py --adapter-path checkpoints/lora_qwen3_4b
-   python scripts/eval_rag.py --config configs/config_local_qwen3.yaml --version v3-lora --in-domain-limit 30 --ood-limit 20 --output results/v3_lora.json
+   python scripts/serve_local_llm.py --adapter-path checkpoints/lora_qwen3_4b_v4
+   HF_HUB_OFFLINE=1 python scripts/eval_rag.py --config configs/config_local_qwen3.yaml --version v3-lora --in-domain-limit 30 --ood-limit 20 --output results/v3_lora.json
    ```
 
 ### 4.1 阶段实验指标对比（30 条领域内 + 20 条 OOD）
@@ -113,4 +113,4 @@ pytest -q
 | `v1-core` | DeepSeek-Chat | `0.2199` | `0.9367` | `100.0%` | `75.0%` | `0.0%` | `1342.16 ms` |
 | `v2-retrieval` | DeepSeek-Chat | `0.2228` | `0.9689` | `100.0%` | `95.0%` | `0.0%` | `1493.53 ms` |
 | `v3-qwen3-base` | Qwen3-4B-4bit (MLX) | `0.2153` | `0.9356` | `100.0%` | `95.0%` | `0.0%` | `6058.51 ms` |
-| `v3-lora` | Qwen3-4B-4bit + LoRA | `0.2118` | `0.9289` | `100.0%` | `95.0%` | `0.0%` | `5604.49 ms` |
+| `v3-lora` | Qwen3-4B-4bit + LoRA | `0.2686` | `0.9233` | `100.0%` | `95.0%` | `0.0%` | `3725.18 ms` |

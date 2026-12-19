@@ -20,9 +20,10 @@ class TestV3LocalLLMClient(unittest.TestCase):
         cfg = load_config(PROJECT_ROOT / "configs" / "config_local_qwen3.yaml")
         client = LLMClient.from_config(cfg)
         self.assertEqual(client.provider, "local")
-        self.assertEqual(client.model, "mlx-community/Qwen3-4B-Instruct-2507-4bit")
+        self.assertEqual(client.model, "default_model")
+        self.assertEqual(cfg["finetune"]["base_model"], "mlx-community/Qwen3-4B-Instruct-2507-4bit")
         self.assertEqual(client.base_url, "http://127.0.0.1:8001/v1")
-        self.assertFalse(client.enable_thinking)
+        self.assertIsNone(client.enable_thinking)
         self.assertTrue(client.strip_thinking)
 
     def test_chat_passes_enable_thinking_and_strips_think_tags(self) -> None:
