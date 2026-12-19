@@ -7,6 +7,8 @@ LLM-Course 2026 方向 01（NLP 综合作业）项目仓库。
 
 ## 1. 项目文档导航
 
+- 实验报告正文：[report/SX2616047-张帅-01-NLP.md](report/SX2616047-张帅-01-NLP.md)
+- 全版本实验汇总：[results/summary.md](results/summary.md)
 - 规范与协作入口：[CLAUDE.md](CLAUDE.md)
 - 项目立项与范围：[docs/proposal.md](docs/proposal.md)
 - 系统架构设计：[docs/design.md](docs/design.md)
@@ -64,8 +66,10 @@ cp .env.example .env
 # 编辑 .env，填写 DEEPSEEK_API_KEY
 ```
 
-### 3.3 验证工程骨架
+### 3.3 验证全量单元测试
 ```bash
+python -m unittest discover -s tests -p "test_*.py" -v
+# 或使用 pytest：
 pytest -q
 ```
 
@@ -73,7 +77,7 @@ pytest -q
 
 ## 4. 全流程运行方式（随任务推进持续更新）
 
-> 当前已完成 **V0–V3（`T01`–`T14`）** 与 **V4 `T15`（FastAPI 服务端与交互前端）**：
+> 当前已完成 **V0–V4 全阶段任务（`T01`–`T18`）**，全流程可按以下步骤依次复现：
 
 1. **数据处理与建库**（`T02`–`T03` / `T12`，已就绪）：
    ```bash
@@ -103,6 +107,12 @@ pytest -q
    python scripts/train_lora.py
    python scripts/serve_local_llm.py --adapter-path checkpoints/lora_qwen3_4b_v4
    HF_HUB_OFFLINE=1 python scripts/eval_rag.py --config configs/config_local_qwen3.yaml --version v3-lora --in-domain-limit 30 --ood-limit 20 --output results/v3_lora.json
+   ```
+
+7. **全版本结果汇总与可视化图表生成**（`T16`，已就绪）：
+   ```bash
+   python scripts/plot_results.py
+   # 输出 results/summary.md 与 results/charts/*.png
    ```
 
 ### 4.1 阶段实验指标对比（30 条领域内 + 20 条 OOD）
